@@ -38,6 +38,41 @@
 // Determinism: the hello/batch/orders/slot stream is the only input.
 // No clock, no randomness, no environment. Candidate ranking breaks
 // ties by mint string, so two runs emit byte-identical orders.
+//
+// ------------------------------------------------------------------
+// Why the signal is shaped this way (design notes, Dec 21 round)
+// ------------------------------------------------------------------
+// A bonding-curve launch gives almost no fundamental information, so
+// the only observable that can separate a coin with follow-through
+// from a coin that dies in its first minute is the structure of the
+// early order flow itself. Three shapes show up repeatedly:
+//   1. A single large buyer (often the creator's other wallet, or a
+//      bundle landing in one slot) lifts the curve, retail chases the
+//      green candle, and the large buyer sells into that chase. The
+//      gross inflow looks impressive; the breadth is one wallet.
+//   2. A wash pattern: the same few wallets buy and sell each other
+//      to fake volume. Gross buys and gross sells are both large and
+//      roughly cancel, so net inflow stays small even though the
+//      tape looks busy.
+//   3. A dispersed crowd: many unrelated wallets, arriving over
+//      several slots, each spending a meaningful but not dominant
+//      amount, with sells clearly smaller than buys. Nobody in that
+//      picture can single-handedly dump the coin back to the create
+//      price, and the buying is still arriving when we enter.
+// Only shape 3 is bought here. Each crowd statistic in the entry
+// scan exists to veto one of the other two shapes: the distinct
+// buyer count and the two-slot minimum veto bundles, the top-one
+// and top-two concentration caps veto the single-whale shape, the
+// sell-ratio cap and the net-inflow floor veto wash volume, and
+// the big-buyer count insists that at least a few participants
+// committed real size rather than dust-sized lottery tickets.
+// The price-ratio band then keeps us out of both dead launches
+// (never lifted off the create price) and vertical ones (already
+// up many multiples, where the remaining upside is mostly other
+// people's exit liquidity). The reserve band does similar work in
+// absolute terms: below the floor the curve is so thin that our
+// own order is the market, above the ceiling the easy part of the
+// move has usually already been paid to earlier buyers.
 
 import { runBot, type OrderInput } from './vendor/makefun-bot.ts';
 
@@ -99,6 +134,58 @@ const P = {
   // fixed lock risks cutting a real tail of trading to insure
   // against one position opened in the last minutes
 };
+
+// ------------------------------------------------------------------
+// Pacing, exits, and what can still go wrong
+// ------------------------------------------------------------------
+// Pacing exists because two different failure modes pull the entry
+// thresholds in opposite directions. Tight thresholds protect the
+// average trade: every relaxation admits coins whose crowd is
+// thinner, more concentrated, or less net-positive, and those coins
+// historically round-trip worse. But the payout guardrail is not
+// only about average quality -- a final window that ends with fewer
+// than twenty filled coins pays nothing no matter how good the
+// trades were. The dev window is long enough that this never binds
+// there, which makes it easy to tune a bot that is excellent on dev
+// and disqualified on the final. The tiers above therefore treat
+// the filled-coin count as a budget that must be spent down over
+// elapsed slots: while the book is ahead of pace, nothing changes;
+// once it falls behind, buyer and net-inflow requirements step
+// down in stages, cheapest relaxation first. Keying the tiers to
+// filled coins rather than attempted orders matters because the
+// tight buy slippage deliberately rejects a large share of entries
+// -- counting attempts would tell us we were on pace while the
+// guardrail counter barely moved.
+//
+// Exits are deliberately asymmetric with entries. Entry is picky
+// and slow to convince; exit is mechanical and quick. The early
+// take-profit banks a modest net gain instead of hoping a meme
+// coin becomes a runner, because the replay's latency means the
+// price we see is never quite the price we get. The stop is wide
+// on purpose: crowd coins routinely dip hard in their first slots
+// as early buyers take profit, and a tight stop converts those
+// ordinary dips into realised losses just before recoveries. What
+// actually bounds a dead position is the time stop, which caps how
+// long capital and a scarce position slot stay trapped in a coin
+// whose crowd has gone home. The trailing exit only arms after a
+// real peak, so it protects banked gains without strangling young
+// positions, and a creator sell of any real size overrides
+// everything: once the person who made the coin is leaving, the
+// crowd thesis is broken regardless of the current mark.
+//
+// Residual risks worth naming. First, threshold tuning on one dev
+// window can overfit its particular launch mix; the defence used
+// here was to prefer parameter values on flat regions (neighbouring
+// settings grading similarly) over sharp local optima. Second, the
+// final window may simply contain fewer qualifying crowds than dev
+// did, in which case pacing trades some average quality for
+// guardrail eligibility -- the right trade when the alternative is
+// a zero payout, but a real cost. Third, tight slippage can reject
+// entries in fast markets exactly when momentum is strongest, so
+// realised fills skew toward calmer coins than the signal selected.
+// None of these is fixable inside one round; they are recorded so
+// the next round's tuning starts from the failure modes, not from
+// the headline number alone.
 
 const SOL = 1_000_000_000;
 const EXIT_FEE_KEEP = 0.9875; // about 1.25% curve fee kept on the way out
